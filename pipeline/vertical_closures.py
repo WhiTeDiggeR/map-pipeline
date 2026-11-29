@@ -42,6 +42,9 @@ GUARD_THICKNESS_M = 0.12
 GUARD_SINK_M = 0.008        # into the slab, so its underside is not coplanar with the floor top; shallower than the 0.01 m
                             # crossing tolerance of surface_conflict_check.gd against the lining and the threshold
 GUARD_FACE_GAP_M = 0.002    # the hole-side face stands off the lining / threshold face plane (coplanar faces flicker)
+GUARD_END_GAP_M = 0.01      # each stretch stops short of where it starts and ends: its end faces never share a plane with the
+                            # ends of the threshold, the lining or a slab edge
+GUARD_LIFT_M = 0.002        # on the threshold (a closure, not a slab) the parapet stands this much above it instead of in it
 GUARD_PROBE_M = 0.35        # floor this far outside the edge is walkable when it lies in a room of the sector, clear of walls
 GUARD_WALL_CLEAR_M = 0.25   # a wall, door or opening line this close to the edge (and parallel to it) closes that stretch
 GUARD_STEP_M = 0.05         # the edge is sampled at this step
@@ -217,13 +220,16 @@ def guard_boxes(rect: Sequence[float], elevation: float, prefix: str, rooms: Seq
     exit flight, where the threshold carries the parapet)."""
     access, faces = access or {}, faces or {}
     boxes = []
-    height = GUARD_HEIGHT_M + GUARD_SINK_M
-    y = elevation - GUARD_SINK_M + height / 2
     for side in ("N", "S", "W", "E"):
+        on_threshold = side in faces   # the exit side: the parapet stands on the threshold, not in the slab
+        bottom = elevation + GUARD_LIFT_M if on_threshold else elevation - GUARD_SINK_M
+        height = elevation + GUARD_HEIGHT_M - bottom
+        y = bottom + height / 2
         orient, fixed, _lo, _hi, sign = _edge(rect, side)
         face = faces.get(side, fixed) + sign * GUARD_FACE_GAP_M
         middle = face + sign * GUARD_THICKNESS_M / 2
         for number, (a, b) in enumerate(open_stretches(rect, side, rooms, lines, access.get(side, ())), start=1):
+            a, b = a + GUARD_END_GAP_M, b - GUARD_END_GAP_M
             if orient == "h":
                 boxes.append(Box(f"{prefix}_{side}{number}", "guard", ((a + b) / 2, y, middle), (b - a, height, GUARD_THICKNESS_M)))
             else:
