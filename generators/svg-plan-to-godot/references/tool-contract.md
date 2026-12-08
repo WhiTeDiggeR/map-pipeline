@@ -260,7 +260,7 @@ Important count fields:
 - `area_floors_expanded_to_wall_outer`: `area` floor polygons offset to outer wall faces.
 - `floor_cells_after_normalization`: non-overlapping floor cells after union.
 - `floor_openings_requested`, `floor_openings_applied`: closed floor cuts supplied and cuts overlapping a floor at the same elevation.
-- `floor_openings_keep_collision`: floor cuts with `keep_collision` (visible floor only).
+- `floor_openings_keep_collision`: floor cuts with `keep_collision` (visible floor only); absent means zero.
 - `ceiling_polygons_before_normalization`, `ceiling_cells_after_normalization`: ceiling equivalents.
 - `ceiling_openings_requested`, `ceiling_openings_applied`: independent ceiling-cut counts.
 - `generated_floors`, `generated_ceilings`, `generated_walls`, `generated_obstacles`, `generated_markers`: output-object counts.

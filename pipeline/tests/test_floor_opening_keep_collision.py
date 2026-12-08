@@ -82,7 +82,7 @@ class FloorOpeningKeepCollisionTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.directory = tempfile.TemporaryDirectory()
         base = Path(cls.directory.name)
-        cls.plain, _ = _convert(base, "plain", ROOMS.format(niches=""))
+        cls.plain, cls.plain_report = _convert(base, "plain", ROOMS.format(niches=""))
         cls.niched, cls.report = _convert(base, "niched", ROOMS.format(niches=NICHES))
         cls.cut, _ = _convert(base, "cut", ROOMS.format(niches=NICHES.replace(' data-keep-collision="true"', "")))
 
@@ -102,6 +102,10 @@ class FloorOpeningKeepCollisionTests(unittest.TestCase):
         meshes = sorted((Path(self.directory.name) / "niched").glob("floor_*a_floor*.obj"))
         self.assertTrue(meshes, "no visible floor part for room A")
         self.assertNotEqual(meshes[0].read_text(encoding="utf-8"), (Path(self.directory.name) / "plain" / meshes[0].name).read_text(encoding="utf-8"))
+
+    def test_plan_without_the_flag_keeps_its_report_counts(self) -> None:
+        # committed packages compare their conversion report counts verbatim; a plan without the flag gets no new key
+        self.assertNotIn("floor_openings_keep_collision", self.plain_report["counts"])
 
     def test_ordinary_opening_still_cuts_the_collision(self) -> None:
         plain_area = sum(_area(data) for data in _floor_shapes(self.plain))

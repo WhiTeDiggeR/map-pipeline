@@ -2142,8 +2142,8 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     # visible floor only: the collision is normalized without it, so no seam of the recess crosses the walking surface.
     floor_collision_polygons: list[list[list[tuple[float,float]]]|None]=[None]*len(floor_rooms)
     solid_openings=[opening for opening in floor_openings if opening[0] in solid_collision_openings]
-    report.counts["floor_openings_keep_collision"]=len(solid_openings)
     if solid_openings:
+        report.counts["floor_openings_keep_collision"]=len(solid_openings)  # absent means zero: older reports stay as they were
         collision_cells,_=normalize_floor_polygons(floors,[opening for opening in floor_openings if opening[0] not in solid_collision_openings],world_room_walls)
         floor_collision_polygons=assign_collision_cells(floor_rooms,collision_cells,[item[0] for item in floors])  # type: ignore[assignment]
         report.assumptions.append(f"{len(solid_openings)} floor opening(s) with data-keep-collision cut the visible floor only; the floor collision stays whole there")
