@@ -104,6 +104,7 @@ Supported semantic types:
 - `area`: floor, ceiling, plus boundary walls
 - `floor`: floor only
 - `floor-opening`: closed polygon subtracted from floor visual and collision geometry at the same elevation
+  - with `data-keep-collision="true"` (or `ELEMENT.keep_collision`) it is subtracted from the visible floor only: the floor collision is built as if the opening were absent, so a recess under a fitted insert (a floor grate niche) adds no collision seams to the walking surface. A visible floor piece the recess cuts off may then carry no collision node of its own; its area is in its neighbour's collision
 - `ceiling`: ceiling only
 - `ceiling-opening`: closed polygon subtracted only from ceiling visual and collision geometry
 - `wall`: wall segments
@@ -259,6 +260,7 @@ Important count fields:
 - `area_floors_expanded_to_wall_outer`: `area` floor polygons offset to outer wall faces.
 - `floor_cells_after_normalization`: non-overlapping floor cells after union.
 - `floor_openings_requested`, `floor_openings_applied`: closed floor cuts supplied and cuts overlapping a floor at the same elevation.
+- `floor_openings_keep_collision`: floor cuts with `keep_collision` (visible floor only).
 - `ceiling_polygons_before_normalization`, `ceiling_cells_after_normalization`: ceiling equivalents.
 - `ceiling_openings_requested`, `ceiling_openings_applied`: independent ceiling-cut counts.
 - `generated_floors`, `generated_ceilings`, `generated_walls`, `generated_obstacles`, `generated_markers`: output-object counts.

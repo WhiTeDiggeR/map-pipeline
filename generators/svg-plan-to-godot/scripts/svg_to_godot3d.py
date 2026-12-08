@@ -1427,6 +1427,31 @@ def group_normalized_surfaces(
     return result
 
 
+def assign_collision_cells(
+    rooms: Sequence[tuple[str,list[list[tuple[float,float]]],float,float]],
+    cells: Sequence[tuple[str,list[tuple[float,float]],float,float]],
+    source_order: Sequence[str],
+    tolerance: float = 1e-7,
+) -> list[list[list[tuple[float,float]]]]:
+    """Give each cell of a second floor normalization (one with fewer openings) to the room of the first one it lies in.
+
+    Cells are convex, so the centroid of their corners lies inside them. A cell whose centroid is inside an opening the
+    rooms have and the cells do not goes to the nearest room with the same owner, elevation and thickness."""
+    priority={source_id:index for index,source_id in enumerate(dict.fromkeys(source_order))}
+    result: list[list[list[tuple[float,float]]]]=[[] for _ in rooms]
+    for source_ids,polygon,elevation,thickness in cells:
+        owner=min(source_ids.split("|"),key=lambda source_id:(priority.get(source_id,len(priority)),source_id))
+        candidates=[index for index,(room_owner,_,room_elevation,room_thickness) in enumerate(rooms)
+                    if room_owner==owner and abs(room_elevation-elevation)<=tolerance and abs(room_thickness-thickness)<=tolerance]
+        if not candidates: raise ConversionError(f"floor collision cell of {owner!r} has no visible floor room")
+        point=(sum(p[0] for p in polygon)/len(polygon),sum(p[1] for p in polygon)/len(polygon))
+        inside=[index for index in candidates if any(point_in_polygon(point,room_polygon) for room_polygon in rooms[index][1])]
+        def distance(index: int) -> float:
+            return min(point_segment_distance(point,a,b) for room_polygon in rooms[index][1] for a,b in zip(room_polygon,room_polygon[1:]+room_polygon[:1]))
+        result[inside[0] if inside else min(candidates,key=distance)].append(polygon)
+    return result
+
+
 def ear_clip(points: Sequence[tuple[float,float]]) -> list[tuple[int,int,int]]:
     if len(points) < 3: return []
     area=sum(points[i][0]*points[(i+1)%len(points)][1]-points[(i+1)%len(points)][0]*points[i][1] for i in range(len(points)))
@@ -1882,6 +1907,7 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     ceilings: list[tuple[str,list[tuple[float,float]],float,float]]=[]; ceiling_openings: list[tuple[str,list[tuple[float,float]],float]]=[]; pending_ceiling_openings: list[tuple[str,list[tuple[float,float]],float|None,float|None]]=[]; area_ceiling_boundaries: list[tuple[list[tuple[float,float]],float,float]]=[]
     walls: list[Segment]=[]; room_walls: list[Segment]=[]; openings: list[Opening]=[]; boxes: list[Box]=[]; markers: list[Marker]=[]
     opening_source_metadata: dict[tuple[str,str],dict[str,str|None]]={}
+    solid_collision_openings: set[str]=set()  # floor openings cut from the visible floor only (data-keep-collision)
     wall_side_rooms: list[tuple[str,list[tuple[float,float]],float,int]]=[]
     niches: list[Niche]=[]
     expanded_area_floors=0; expanded_area_ceilings=0
@@ -1933,6 +1959,7 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
                 opening_offset=optional_value_for(item,("floor_edge_offset",),overrides)
                 if opening_offset is not None and opening_offset<0: raise ConversionError("floor opening edge offset must be zero or greater")
                 pending_floor_openings.append((item.element_id,opening_polygon,elevation,opening_offset))
+                if flag_for(item,"keep_collision",overrides): solid_collision_openings.add(item.element_id)
                 opening_source_metadata[("floor",item.element_id)]={"source_id":item.element_id,"space_id":text_value_for(item,"space_id",overrides)}
             elif item.kind=="ceiling":
                 original_polygon=[world(p) for p in polygon_of(item)]
@@ -2111,6 +2138,15 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     if unmatched_ceiling_openings+unapplied_ceiling_openings:
         report.warn(f"{unmatched_ceiling_openings+unapplied_ceiling_openings} ceiling-opening element(s) did not overlap a ceiling at the selected elevation")
     floor_rooms=group_normalized_surfaces(normalized_floors,[item[0] for item in floors],world_room_walls)
+    # A floor opening with data-keep-collision (a recess under a fitted insert such as a floor grate) is cut from the
+    # visible floor only: the collision is normalized without it, so no seam of the recess crosses the walking surface.
+    floor_collision_polygons: list[list[list[tuple[float,float]]]|None]=[None]*len(floor_rooms)
+    solid_openings=[opening for opening in floor_openings if opening[0] in solid_collision_openings]
+    report.counts["floor_openings_keep_collision"]=len(solid_openings)
+    if solid_openings:
+        collision_cells,_=normalize_floor_polygons(floors,[opening for opening in floor_openings if opening[0] not in solid_collision_openings],world_room_walls)
+        floor_collision_polygons=assign_collision_cells(floor_rooms,collision_cells,[item[0] for item in floors])  # type: ignore[assignment]
+        report.assumptions.append(f"{len(solid_openings)} floor opening(s) with data-keep-collision cut the visible floor only; the floor collision stays whole there")
     ceiling_rooms=group_normalized_surfaces(normalized_ceilings,[item[0] for item in ceilings],world_room_walls)
     output.mkdir(parents=True,exist_ok=True); scene_name=safe_name(args.scene_name or source.stem,"GeneratedScene")
     project_root=find_project_root(output,args.project_root)
@@ -2131,6 +2167,11 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
         else:
             collision=writers["Floors"].add_cell_slab(node_name,"Floor",polygons,floor_bottom,floor_top,"top")
             writer=ObjWriter(); writer.add_cell_slab(node_name,"Floor",polygons,floor_bottom,floor_top,"top")
+        solid=floor_collision_polygons[index-1]
+        if solid is not None:  # a room whose cells all went to its neighbour keeps no collision of its own
+            if not solid: collision=[]
+            elif settings.floor_mesh=="surface": collision=ObjWriter().add_cell_surface(node_name,"Floor",solid,floor_top,"top")
+            else: collision=ObjWriter().add_cell_slab(node_name,"Floor",solid,floor_bottom,floor_top,"top")
         surface_parts.append(("Floors",node_name,source_id,writer,collision))
     for index,(source_id,polygons,underside,thickness) in enumerate(ceiling_rooms,1):
         node_name=f"Ceiling_{index:03d}_{safe_name(source_id)}"; ceiling_top=underside+thickness
@@ -2197,6 +2238,7 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     subresources=[]; nodes=[]
     collision_indices={"Floors":0,"Ceilings":0}
     for group,node_name,source_id,_,collision in surface_parts:
+        if not collision: continue
         collision_indices[group]+=1; index=collision_indices[group]; kind="Floor" if group=="Floors" else "Ceiling"
         sid=f"Concave{kind}_{index}"; values=", ".join(f"{x:.6g}, {y:.6g}, {z:.6g}" for x,y,z in collision)
         subresources.append(f'[sub_resource type="ConcavePolygonShape3D" id="{sid}"]\ndata = PackedVector3Array({values})')
