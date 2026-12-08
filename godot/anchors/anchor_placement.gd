@@ -20,6 +20,9 @@ const POLICIES := [POLICY_NORMALIZED, POLICY_FROM_START, POLICY_FROM_END, POLICY
 ## Explicit local box dimensions and pivot-relative center. Zero means unknown.
 @export var footprint_m := Vector3.ZERO
 @export var footprint_center_m := Vector3.ZERO
+## Binding `constraints.fills_openings` (caretaker #294): the footprint may cover a surface opening completely (a floor
+## grate inset in a cut of the slab); an opening it covers only in part still blocks.
+@export var fills_openings := false
 
 
 func along_distance(length_m: float) -> Dictionary:

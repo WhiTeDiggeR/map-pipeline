@@ -108,6 +108,11 @@ func _test_bounds() -> void:
 	frame = _frame()
 	frame["bounds"]["holes_xz"] = [[[4.75, 3.75], [5.25, 3.75], [5.25, 4.25], [4.75, 4.25]]]
 	_expect(not _resolve(frame, _placement())["ok"], "hole inside footprint must block even when corners are outside hole")
+	var inset := _placement()
+	inset.fills_openings = true
+	_expect(_resolve(frame, inset)["ok"], "an inset that fills_openings may cover a hole completely (caretaker #294)")
+	frame["bounds"]["holes_xz"] = [[[5.25, 3.75], [6.25, 3.75], [6.25, 4.25], [5.25, 4.25]]]
+	_expect(not _resolve(frame, inset)["ok"], "an inset that fills_openings must not cover a hole in part")
 	frame = _frame()
 	frame["placement_limits"]["height_m"] = [NAN, 0]
 	_expect(not _resolve(frame, _placement())["ok"], "nonfinite limit must block")

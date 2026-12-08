@@ -279,6 +279,9 @@ func _placement_from_binding(binding: Dictionary) -> Dictionary:
 	placement.yaw_pitch_roll_deg = angles as Vector3
 	placement.footprint_m = footprint as Vector3
 	placement.footprint_center_m = footprint_center as Vector3
+	var constraints: Variant = binding.get("constraints", {})
+	if constraints is Dictionary and (constraints as Dictionary).get("fills_openings", false) is bool:
+		placement.fills_openings = bool((constraints as Dictionary).get("fills_openings", false))
 	return {"ok": true, "placement": placement}
 
 

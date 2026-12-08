@@ -335,6 +335,8 @@ func _validate_surface_footprint(bounds: Dictionary, placement: MapAnchorPlaceme
 	if _polygon_area(hull) <= EPS or not _polygon_contains_polygon(polygon, hull):
 		errors.append("surface footprint extends outside polygon")
 	for hole: PackedVector2Array in holes:
+		if placement.fills_openings and _polygon_inside(hole, hull):
+			continue
 		if _polygons_overlap(hull, hole):
 			errors.append("surface footprint overlaps an opening")
 
@@ -404,6 +406,14 @@ func _polygon_contains_polygon(container: PackedVector2Array, subject: PackedVec
 		for container_index: int in container.size():
 			if _segments_cross_strict(subject[subject_index], subject[(subject_index + 1) % subject.size()], container[container_index], container[(container_index + 1) % container.size()]):
 				return false
+	return true
+
+
+## Every vertex of `inner` lies in `outer` (inclusive): an inset that fills the opening completely.
+func _polygon_inside(inner: PackedVector2Array, outer: PackedVector2Array) -> bool:
+	for point: Vector2 in inner:
+		if not _point_in_polygon_inclusive(point, outer):
+			return false
 	return true
 
 
