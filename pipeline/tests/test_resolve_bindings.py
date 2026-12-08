@@ -104,6 +104,18 @@ class ResolveBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "footprint"):
             RESOLVER.resolve_binding(binding("OBJ-F", "AF-FLOOR", "floor", "surface", [1, 1, 1]), frame)
 
+    def test_inset_may_fill_an_opening_it_covers_completely(self) -> None:
+        # caretaker #294: a floor grate inset sits in a cut of the slab; the opening is wholly under its footprint
+        frame = floor()
+        frame["bounds"]["holes_xz"] = [[[4.8, 3.8], [5.2, 3.8], [5.2, 4.2], [4.8, 4.2]]]
+        inset = binding("OBJ-F", "AF-FLOOR", "floor", "surface", [1, 0.05, 1])
+        inset["constraints"]["fills_openings"] = True
+        self.assertEqual(RESOLVER.resolve_binding(inset, frame)["origin"], [5.0, 0.0, 4.0])
+        # an opening the footprint covers only in part still blocks
+        frame["bounds"]["holes_xz"] = [[[5.3, 3.8], [5.8, 3.8], [5.8, 4.2], [5.3, 4.2]]]
+        with self.assertRaisesRegex(RESOLVER.BindingResolutionError, "footprint exceeds permitted surface polygon"):
+            RESOLVER.resolve_binding(inset, frame)
+
     def test_removed_anchor_preserves_id_and_old_bounds(self) -> None:
         composition = {"infrastructure": [], "objects": [{"object_id": "OBJ-W", "bounds": {"min": [1, 1, 1], "max": [2, 2, 2]}}]}
         bindings = {"schema_id": "caretaker.object_bindings", "schema_version": "1.0.0", "map_id": "map", "sector_id": "sector", "bindings": [binding("OBJ-W", "AF-REMOVED", "wall", "linear", [1, 1, 1])]}

@@ -178,7 +178,10 @@ def polygon_contains_hull(polygon: Sequence[Sequence[float]], hull: Sequence[tup
     return True
 
 
-def holes_clear(holes: Any, hull: Sequence[tuple[float, float]]) -> bool:
+def holes_clear(holes: Any, hull: Sequence[tuple[float, float]], fills_openings: bool = False) -> bool:
+    """True when no surface opening lies under the footprint hull. An inset that fills openings (caretaker #294: a floor
+    grate in a cut of the slab, binding ``constraints.fills_openings``) may cover an opening completely; an opening the
+    hull only partly covers still blocks."""
     if holes is None:
         holes = []
     if not isinstance(holes, list):
@@ -187,6 +190,8 @@ def holes_clear(holes: Any, hull: Sequence[tuple[float, float]]) -> bool:
         if not isinstance(raw, list) or len(raw) < 3:
             raise BindingResolutionError("hole must be a polygon")
         hole = [(finite(point[0], "hole x"), finite(point[1], "hole z")) for point in raw]
+        if fills_openings and all(point_in_polygon(point, hull) for point in hole):
+            continue
         if any(point_in_polygon(point, hole) for point in hull) or any(point_in_polygon(point, hull) for point in hole):
             return False
         for index, first in enumerate(hull):
@@ -258,7 +263,7 @@ def resolve_binding(binding: dict[str, Any], frame: dict[str, Any]) -> dict[str,
         if not isinstance(polygon, list) or len(polygon) < 3:
             raise BindingResolutionError("surface polygon_xz is missing")
         hull = convex_hull([(corner[0], corner[2]) for corner in corners])
-        if not polygon_contains_hull(polygon, hull) or not holes_clear(bounds.get("holes_xz"), hull):
+        if not polygon_contains_hull(polygon, hull) or not holes_clear(bounds.get("holes_xz"), hull, bool((binding.get("constraints") or {}).get("fills_openings", False))):
             raise BindingResolutionError("footprint exceeds permitted surface polygon")
     minimum = [min(corner[axis] for corner in corners) for axis in range(3)]
     maximum = [max(corner[axis] for corner in corners) for axis in range(3)]
