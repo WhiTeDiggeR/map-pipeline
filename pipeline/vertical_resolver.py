@@ -30,6 +30,7 @@ GEOMETRIC_ARGS = {
     "--shaft-width", "--shaft-length", "--floor-height", "--layout", "--stair-width",
     "--lower-entry-side", "--upper-exit-side", "--shaft-wall-bottom", "--shaft-wall-top",
     "--turn-direction", "--invert-z", "--origin", "--no-shaft", "--landing-depth",
+    "--walled-sides", "--landing-posts",
 }
 
 
@@ -88,6 +89,46 @@ def read_markup(svg_path: Path, vertical_id: str) -> dict[str, list[dict[str, An
     return {"shafts": shafts, "doors": doors}
 
 
+WALLED_COVERAGE = 0.95  # share of a shaft side a lower-plan wall must run along for the side to count as walled
+
+
+def walled_sides(svg_path: Path, rect: tuple[float, float, float, float]) -> list[str]:
+    """World sides of the shaft that walls of the lower plan run along (within BOUNDARY_TOLERANCE_M), over most of the side.
+
+    Above the lower walls the shaft is lined on every side (vertical closures); below them only these sides stand against
+    a wall, the others open into the lower room.
+    """
+    x0, z0, x1, z1 = rect
+    spans: dict[str, list[tuple[float, float]]] = {side: [] for side in SIDES}
+    for element in ET.parse(svg_path).getroot().iter():
+        if _local_name(element.tag) != "line" or element.attrib.get("data-godot-type") != "wall":
+            continue
+        try:
+            ax, az, bx, bz = (float(element.attrib[name]) for name in ("x1", "y1", "x2", "y2"))
+        except (KeyError, ValueError):
+            continue
+        if abs(az - bz) < 1e-6:
+            for side, line in (("north", z0), ("south", z1)):
+                if abs(az - line) <= BOUNDARY_TOLERANCE_M:
+                    spans[side].append((max(min(ax, bx), x0), min(max(ax, bx), x1)))
+        elif abs(ax - bx) < 1e-6:
+            for side, line in (("west", x0), ("east", x1)):
+                if abs(ax - line) <= BOUNDARY_TOLERANCE_M:
+                    spans[side].append((max(min(az, bz), z0), min(max(az, bz), z1)))
+    result = []
+    for side, items in spans.items():
+        length = (x1 - x0) if side in {"north", "south"} else (z1 - z0)
+        covered, cursor = 0.0, -math.inf
+        for lo, hi in sorted(item for item in items if item[1] > item[0]):
+            lo = max(lo, cursor)
+            if hi > lo:
+                covered += hi - lo
+                cursor = hi
+        if covered >= length * WALLED_COVERAGE:
+            result.append(side)
+    return result
+
+
 def _single(items: list[dict[str, Any]], what: str, svg_name: str) -> dict[str, Any]:
     if len(items) != 1:
         raise VerticalError(f"{svg_name}: expected exactly one {what}, found {len(items)}")
@@ -140,12 +181,14 @@ def _arg(arguments: list[str], flag: str, default: float) -> float:
 
 
 def u_turn_fit(rect: tuple[float, float, float, float], entry_side: str, floor_height: float, stair_width: float,
-               arguments: list[str], clearance: float) -> dict[str, Any]:
+               arguments: list[str], clearance: float, flights_to_walls: bool = False) -> dict[str, Any]:
     """Landing depth that makes a u-turn stair span the whole shaft, and the lateral centres of its two flights.
 
     The generator lays flights of ``ceil(risers / 2) * tread`` plus one landing along the entry axis, so a shaft longer than that leaves
     a gap between the stair and the entry door. The landing absorbs the difference; the lateral centres are where the entry and exit
-    doors must be.
+    doors must be. With ``flights_to_walls`` the two flights fill the shaft across, from its side walls to the well
+    (``--flight-gap``): the flight is wider than the door, the landing rests on three walls and the doors must lie within their
+    flights (``stair_width`` in the result).
     """
     x0, z0, x1, z1 = rect
     along_ns = entry_side in {"north", "south"}
@@ -159,16 +202,19 @@ def u_turn_fit(rect: tuple[float, float, float, float], entry_side: str, floor_h
     risers = max(2, round(floor_height / target_riser), math.ceil(floor_height / max_riser - 1e-9))
     run = math.ceil(risers / 2) * tread
     landing = math.floor((along - run) * 1000.0) / 1000.0
+    across = across_hi - across_lo
+    if flights_to_walls:
+        stair_width = round((across - 2 * clearance - gap) / 2, 6)  # exact: the landing meets both side walls
     if landing < stair_width * MIN_LANDING_DEPTH_FACTOR:
         raise VerticalError(f"shaft is too short for a u-turn stair: along-axis length {along:.3f} m, flight run {run:.3f} m, "
                             f"landing would be {landing:.3f} m (< {stair_width:.3f} m)")
-    across = across_hi - across_lo
     if 2 * stair_width + gap > across + 1e-6:
         raise VerticalError(f"shaft is too narrow for two flights: across-axis width {across:.3f} m, needs {2 * stair_width + gap:.3f} m")
     centre = (across_lo + across_hi) / 2
     offset = (stair_width + gap) / 2
     entry_c = centre + ENTRY_HALF[entry_side] * offset
-    return {"landing_depth": landing, "flight_run": run, "entry_center": entry_c, "exit_center": 2 * centre - entry_c, "lateral_axis": "x" if along_ns else "z"}
+    return {"landing_depth": landing, "flight_run": run, "entry_center": entry_c, "exit_center": 2 * centre - entry_c,
+            "lateral_axis": "x" if along_ns else "z", "stair_width": stair_width}
 
 
 def resolve_stair(entry: dict[str, Any], sectors: dict[str, dict[str, Any]], project_root: Path, strict: bool = True) -> dict[str, Any]:
@@ -224,23 +270,46 @@ def resolve_stair(entry: dict[str, Any], sectors: dict[str, dict[str, Any]], pro
     centre = ((x0 + x1) / 2 + dx * clearance, (z0 + z1) / 2 + dz * clearance)
     fit_args: list[str] = []
     door_targets: dict[str, Any] = {}
+    flights_to_walls = bool(entry.get("flights_to_walls", False))
+    if flights_to_walls and layout != "u-turn":
+        raise VerticalError(f"{vertical_id}: flights_to_walls is supported for a u-turn stair only, not {layout}")
+    stair_width = entry_width
     if layout == "u-turn":
-        fit = u_turn_fit(upper_rect, entry_side, floor_height, entry_width, entry.get("args", []), clearance)
+        fit = u_turn_fit(upper_rect, entry_side, floor_height, entry_width, entry.get("args", []), clearance, flights_to_walls)
+        stair_width = fit["stair_width"]
         axis = 0 if fit["lateral_axis"] == "x" else 1
         for role, door, key in (("entry", entry_door, "entry_center"), ("exit", exit_door, "exit_center")):
             line = door["line"]
             centre_door = (line[axis] + line[axis + 2]) / 2
             door_targets[role] = {"door_id": door["id"], "sector_id": (lower if role == "entry" else upper)["sector_id"], "axis": fit["lateral_axis"],
                                   "actual_center": round(centre_door, 3), "expected_center": round(fit[key], 3), "line": list(line)}
-            if strict and abs(centre_door - fit[key]) > DOOR_CENTER_TOLERANCE_M:
+            if strict and flights_to_walls:
+                half = fit["stair_width"] / 2
+                lo, hi = sorted((line[axis], line[axis + 2]))
+                if lo < fit[key] - half - DOOR_CENTER_TOLERANCE_M or hi > fit[key] + half + DOOR_CENTER_TOLERANCE_M:
+                    raise VerticalError(
+                        f"{vertical_id}: {role} door {door['id']} spans {lo:.3f}..{hi:.3f} but the {role} flight of the stair spans "
+                        f"{fit[key] - half:.3f}..{fit[key] + half:.3f} ({fit['lateral_axis']}); move the door or the stair will not meet it"
+                    )
+            elif strict and abs(centre_door - fit[key]) > DOOR_CENTER_TOLERANCE_M:
                 raise VerticalError(
                     f"{vertical_id}: {role} door {door['id']} is centred at {centre_door:.3f} but the {role} flight of the stair is at "
                     f"{fit[key]:.3f} ({fit['lateral_axis']}); move the door or the stair will not meet it"
                 )
         fit_args = ["--landing-depth", _format(fit["landing_depth"])]
+        if flights_to_walls:
+            # no guard against a side that is a wall all the way up (a lower-plan wall under the shaft lining); posts carry
+            # the landing where it meets no wall
+            # walls of the lower level: the lower sector's plan and the plans of neighbouring lower sectors named in
+            # wall_sectors (a corridor of another sector may run along a shaft side)
+            plans = [lower] + [_sector(sectors, str(sector_id), vertical_id) for sector_id in entry.get("wall_sectors", [])]
+            sides = sorted({side for plan in plans for side in walled_sides(project_root / plan["source_svg"], lower_rect)})
+            if sides:
+                fit_args.extend(["--walled-sides", *sorted(LOCAL_SIDE[side] for side in sides)])
+            fit_args.append("--landing-posts")
     arguments = [
         "--shaft-width", _format(width), "--shaft-length", _format(length), "--floor-height", _format(floor_height),
-        "--layout", layout, "--stair-width", _format(entry_width),
+        "--layout", layout, "--stair-width", _format(stair_width),
         "--lower-entry-side", LOCAL_SIDE[entry_side], "--upper-exit-side", LOCAL_SIDE[exit_side],
         # shaft walls come from vertical_closures (lining with the room wall material), not from the stair generator
         "--no-shaft",
@@ -250,7 +319,7 @@ def resolve_stair(entry: dict[str, Any], sectors: dict[str, dict[str, Any]], pro
     transform = {"origin": [round(centre[0], 6), lower_y, round(centre[1], 6)], **copy.deepcopy(ROTATION)}
     summary = {
         "vertical_id": vertical_id, "layout": layout, "entry_side": entry_side, "exit_side": exit_side,
-        "shaft_m": [round(x1 - x0, 6), round(z1 - z0, 6)], "stair_width_m": round(entry_width, 6),
+        "shaft_m": [round(x1 - x0, 6), round(z1 - z0, 6)], "stair_width_m": round(stair_width, 6),
         "floor_height_m": round(floor_height, 6), "clearance_m": clearance,
         "door_targets": door_targets,
     }

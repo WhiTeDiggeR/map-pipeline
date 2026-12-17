@@ -348,6 +348,8 @@ def _opening_on_wall(frame: dict[str, Any]) -> tuple[str, float, float, float, f
 def check_stair_door_alignment(frames: Sequence[dict[str, Any]]) -> None:
     """A door that opens onto a stair must be exactly as wide as, and aligned with, the stair.
 
+    A stair with walled sides (flights from the shaft wall to the well) may be entered through a narrower door within it.
+
     A wider or shifted door leaves part of the opening over the shaft: a guard rail in the
     doorway and a fall past the stair.
     """
@@ -364,6 +366,14 @@ def check_stair_door_alignment(frames: Sequence[dict[str, Any]]) -> None:
             if abs(door_opening[1] - boundary) > STAIR_DOOR_BOUNDARY_TOLERANCE_M or abs(door_opening[4] - level) > STAIR_DOOR_LEVEL_TOLERANCE_M:
                 continue
             if min(high, door_opening[3]) - max(low, door_opening[2]) <= 0:
+                continue
+            if stair.get("bounds", {}).get("walled_sides"):
+                # the flight runs from the shaft wall to the well: a door within it leaves no opening over the shaft
+                if door_opening[2] < low - STAIR_DOOR_WIDTH_TOLERANCE_M or door_opening[3] > high + STAIR_DOOR_WIDTH_TOLERANCE_M:
+                    errors.append(
+                        f"Door {door['anchor_id']} opens {door_opening[2]:.3f}..{door_opening[3]:.3f} on {axis}, but stair {stair['anchor_id']} "
+                        f"opens {low:.3f}..{high:.3f}; the door must lie within the stair"
+                    )
                 continue
             if abs(door_opening[2] - low) > STAIR_DOOR_WIDTH_TOLERANCE_M or abs(door_opening[3] - high) > STAIR_DOOR_WIDTH_TOLERANCE_M:
                 errors.append(

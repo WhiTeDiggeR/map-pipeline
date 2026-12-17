@@ -490,6 +490,60 @@ class GeneratorArchitectureTests(unittest.TestCase):
         self.assertTrue(generated)
         self.assertTrue(generator.validate_shaft_clearance(boxes)["ok"])
 
+    def walled_u_turn(self, *walled: str):
+        # route A: u-turn flights from the shaft walls to a 0.7 m well, walls built elsewhere (--no-shaft)
+        return generator.parser().parse_args(
+            [
+                "unused", "--shaft-width", "6.347", "--shaft-length", "7.433", "--floor-height", "6.0",
+                "--layout", "u-turn", "--stair-width", "2.8235", "--flight-gap", "0.7", "--landing-depth", "2.933",
+                "--target-riser", "0.1667", "--max-riser", "0.17", "--target-tread", "0.25", "--min-tread", "0.25",
+                "--lower-entry-side", "north", "--upper-exit-side", "north",
+                "--railings", "auto", "--no-shaft", "--landing-posts", "--resource-dir", "res://unused",
+                *(["--walled-sides", *walled] if walled else []),
+            ]
+        )
+
+    def test_walled_sides_leave_guards_only_where_no_wall_stands(self) -> None:
+        def guards(args):
+            layout = generator.build_layout("u-turn", args)
+            model, _ = generator.build_railing_blueprint(layout, args)
+            self.assertTrue(validate_compiled(model, *compile_model(model)).ok)
+            flights = {(beam.metadata["flight"], beam.metadata["side"]) for beam in model.beams.values()
+                       if "flight" in beam.metadata and "landing" not in beam.metadata}
+            landings = {beam.metadata["side"] for beam in model.beams.values() if "landing" in beam.metadata}
+            return flights, landings
+        # every side a wall: guards only along the well
+        self.assertEqual(guards(self.walled_u_turn("north", "east", "south", "west")), ({(1, "right"), (2, "right")}, {"south"}))
+        # one wall: the flight against it loses its outer guard, the other flight and the landing keep theirs
+        flights, landings = guards(self.walled_u_turn("east"))
+        self.assertEqual(len(flights), 3)
+        self.assertEqual(len(landings), 3)
+        args = self.walled_u_turn("east")
+        layout = generator.build_layout("u-turn", args)
+        frames = generator.semantic_anchor_frames(layout, args, False)
+        entries = [frame for frame in frames if frame["type"] in {"stair_entry", "stair_exit"}]
+        self.assertTrue(entries and all(frame["bounds"]["walled_sides"] for frame in entries))
+        self.assertEqual(generator.settings_report(args)["walled_sides"], ["east"])
+        without = generator.parser().parse_args(["unused", "--shaft-width", "3", "--shaft-length", "4", "--floor-height", "3"])
+        self.assertNotIn("walled_sides", generator.settings_report(without))
+        self.assertNotIn("landing_posts", generator.settings_report(without))
+
+    def test_landing_posts_stand_under_corners_that_meet_no_wall(self) -> None:
+        def supports(*walled: str):
+            args = self.walled_u_turn(*walled)
+            boxes: list = []
+            generator.add_landing_supports(boxes, generator.build_layout("u-turn", args), args)
+            return boxes
+        boxes = supports("east")
+        posts = [box for box in boxes if box.metadata["part"] == "post"]
+        beams = [box for box in boxes if box.metadata["part"] == "beam"]
+        self.assertEqual(len(posts), 2)  # the two corners away from the wall
+        self.assertEqual(len(beams), 2)  # the far edge and the open side
+        for post in posts:
+            self.assertAlmostEqual(post.center[1] - post.size[1] / 2.0, 0.0)  # on the lowest floor
+            self.assertAlmostEqual(post.center[1] + post.size[1] / 2.0, 3.0 - 0.15 - 0.3)  # under the beam on the open side
+        self.assertEqual(supports("north", "east", "south", "west"), [])
+
     def test_rotated_mirrored_shaft_walls_remain_clear(self) -> None:
         args = generator.parser().parse_args(
             [

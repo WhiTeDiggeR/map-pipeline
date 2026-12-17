@@ -133,6 +133,20 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--shaft-wall-top", type=positive, help="Top Y of optional gap-filling shaft walls")
     p.add_argument("--no-shaft", action="store_true", help="Disable shaft walls even when wall bounds are supplied")
     p.add_argument("--railings", choices=["auto", "both", "none"], default="auto")
+    p.add_argument(
+        "--walled-sides",
+        nargs="+",
+        choices=SIDES,
+        default=None,
+        help="Shaft sides (as --lower-entry-side names them) that are walls built elsewhere over the whole floor height; "
+        "--railings auto leaves out guards along them",
+    )
+    p.add_argument(
+        "--landing-posts",
+        action="store_true",
+        help="Posts from the lowest floor carry every landing corner that meets no walled side, and a beam runs under every "
+        "landing edge along an open shaft side",
+    )
     p.add_argument("--rail-height", type=positive, default=1.0)
     p.add_argument("--rail-post-spacing", type=positive, default=1.0)
     p.add_argument("--rail-post-size", type=positive, default=0.05)
@@ -524,6 +538,65 @@ def add_step_boxes(boxes: list[Box], layout: Layout, args: argparse.Namespace) -
         )
 
 
+LANDING_POST_SIZE = 0.3
+LANDING_BEAM_WIDTH = 0.25
+LANDING_BEAM_DEPTH = 0.3
+LANDING_BEAM_SETBACK = 0.03
+
+
+def add_landing_supports(boxes: list[Box], layout: Layout, args: argparse.Namespace) -> None:
+    """Posts under landing corners that meet no walled side, beams under landing edges along an open shaft side.
+
+    A landing slab on a wall rests on it; where the shaft opens into the room below, the landing stands on posts from
+    the lowest floor and its open edges on beams between them (`--landing-posts`).
+    """
+    floor_y = min(flight.base_y for flight in layout.flights)
+    half_post = LANDING_POST_SIZE / 2.0
+    for index, landing in enumerate(layout.landings, 1):
+        rect = landing_rect(landing)
+        xmin, xmax, zmin, zmax = rect
+        underside = landing.top_y - args.step_thickness
+        edge_side = {edge: landing_edge_boundary_side(rect, edge, layout) for edge in ("west", "east", "south", "north")}
+        walled = {edge: side_is_walled(side, args) for edge, side in edge_side.items()}
+        corners = {
+            ("west", "south"): (xmin, zmin), ("east", "south"): (xmax, zmin),
+            ("west", "north"): (xmin, zmax), ("east", "north"): (xmax, zmax),
+        }
+        for (edge_x, edge_z), (cx, cz) in corners.items():
+            if walled[edge_x] or walled[edge_z]:
+                continue
+            local = (cx + (half_post if edge_x == "west" else -half_post), cz + (half_post if edge_z == "south" else -half_post))
+            x, z = transform_point(*local, args)
+            # under a beam the post carries the beam (its top at the beam's underside), else the slab itself
+            beamed = any(edge_side[edge] is not None and not walled[edge] for edge in (edge_x, edge_z))
+            height = underside - (LANDING_BEAM_DEPTH if beamed else 0.0) - floor_y
+            boxes.append(Box(
+                "Landings", f"{landing.name}_Post_{edge_z.title()}{edge_x.title()}",
+                (x, floor_y + height / 2.0, z), (LANDING_POST_SIZE, height, LANDING_POST_SIZE),
+                metadata={"landing": index, "part": "post", "corner": f"{edge_z}-{edge_x}"},
+            ))
+        right, _ = world_basis(basis_entry_side(args))
+        rotated = abs(right[0]) < 0.5
+        for edge, side in edge_side.items():
+            if side is None or walled[edge]:
+                continue
+            # Set back from the slab edge and short of its ends: no face of a beam lies in the plane of a post's (flicker).
+            inset = LANDING_BEAM_WIDTH / 2.0 + LANDING_BEAM_SETBACK
+            if edge in ("west", "east"):
+                local = (xmin + inset if edge == "west" else xmax - inset, (zmin + zmax) / 2.0)
+                size = (LANDING_BEAM_WIDTH, zmax - zmin - 2.0 * LANDING_BEAM_SETBACK)
+            else:
+                local = ((xmin + xmax) / 2.0, zmin + inset if edge == "south" else zmax - inset)
+                size = (xmax - xmin - 2.0 * LANDING_BEAM_SETBACK, LANDING_BEAM_WIDTH)
+            sx, sz = (size[1], size[0]) if rotated else size
+            x, z = transform_point(*local, args)
+            boxes.append(Box(
+                "Landings", f"{landing.name}_Beam_{edge.title()}",
+                (x, underside - LANDING_BEAM_DEPTH / 2.0, z), (sx, LANDING_BEAM_DEPTH, sz),
+                metadata={"landing": index, "part": "beam", "side": edge},
+            ))
+
+
 def flight_rect(flight: Flight) -> tuple[float, float, float, float]:
     x1, z1 = flight.start
     x2, z2 = flight.end
@@ -560,8 +633,18 @@ def edge_boundary_side(flight: Flight, side_sign: float, tolerance: float = 0.08
     return None
 
 
+def side_is_walled(local_side: str | None, args: argparse.Namespace) -> bool:
+    """True when this layout side of the shaft is one of --walled-sides (named in the scene frame)."""
+    walled = getattr(args, "walled_sides", None)
+    return bool(walled) and local_side is not None and mapped_side(local_side, args) in walled
+
+
 def generated_wall_covers_guard(local_side: str | None, bottom_y: float, top_y: float, layout: Layout, args: argparse.Namespace) -> bool:
-    if local_side is None or args.no_shaft:
+    if local_side is None:
+        return False
+    if side_is_walled(local_side, args):
+        return True
+    if args.no_shaft:
         return False
     if args.shaft_wall_bottom is None or args.shaft_wall_top is None:
         return False
@@ -1921,6 +2004,9 @@ def count_report(boxes: list[Box], layout: Layout) -> dict[str, int]:
 
 def settings_report(args: argparse.Namespace) -> dict[str, object]:
     excluded = {"project_root", "resource_dir"}
+    for optional in ("walled_sides", "landing_posts"):
+        if not getattr(args, optional, None):
+            excluded.add(optional)  # reports of stairs without it stay as they were
     return {key: value for key, value in vars(args).items() if key not in excluded}
 
 
@@ -2002,6 +2088,8 @@ def semantic_anchor_frames(layout: Layout, args: argparse.Namespace, shaft_gener
     transition_id = f"STAIRS-{source_id}"
     frames: list[dict[str, object]] = []
 
+    # a flight that runs from wall to well may be entered through a narrower door (pipeline check_stair_door_alignment)
+    walled: dict[str, object] = {"walled_sides": True} if getattr(args, "walled_sides", None) else {}
     first = layout.flights[0]
     first_x, first_z = transform_point(*first.start, args)
     entry_direction = transform_direction(*first.direction, args)
@@ -2009,7 +2097,7 @@ def semantic_anchor_frames(layout: Layout, args: argparse.Namespace, shaft_gener
     frames.append(make_anchor_frame(
         f"{prefix}-ENTRY-LOWER", "stair_entry", "lower_entry", transition_id,
         (first_x, first.base_y, first_z), entry_forward, entry_normal,
-        {"clear_width_m": report_number(first.width), "level_id": "LOWER", "transition_id": transition_id},
+        {"clear_width_m": report_number(first.width), "level_id": "LOWER", "transition_id": transition_id, **walled},
         {"normal_offset_m": [report_number(-first.width / 2.0), report_number(first.width / 2.0)], "height_m": [0.0, 0.0]},
     ))
 
@@ -2020,7 +2108,7 @@ def semantic_anchor_frames(layout: Layout, args: argparse.Namespace, shaft_gener
     frames.append(make_anchor_frame(
         f"{prefix}-EXIT-UPPER", "stair_exit", "upper_exit", transition_id,
         (last_x, last.top_y, last_z), exit_forward, exit_normal,
-        {"clear_width_m": report_number(last.width), "level_id": "UPPER", "transition_id": transition_id},
+        {"clear_width_m": report_number(last.width), "level_id": "UPPER", "transition_id": transition_id, **walled},
         {"normal_offset_m": [report_number(-last.width / 2.0), report_number(last.width / 2.0)], "height_m": [0.0, 0.0]},
     ))
 
@@ -2148,6 +2236,8 @@ def main(argv: list[str] | None = None) -> int:
             return failure_report(args, str(exc), exc.solutions, failures)
         boxes: list[Box] = []
         add_step_boxes(boxes, layout, args)
+        if args.landing_posts:
+            add_landing_supports(boxes, layout, args)
         railing_model, geometry_validation = build_railing_blueprint(layout, args)
         railing_boxes, compiled_validation = compile_railing_boxes(railing_model, args)
         boxes.extend(railing_boxes)

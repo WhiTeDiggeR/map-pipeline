@@ -79,6 +79,47 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(result["local_to_world"]["origin"], [-52.5, -6.0, 9.51])
         self.assertEqual(result["local_to_world"]["basis_x"], [-1, 0, 0])
 
+    def test_flights_to_walls_fill_the_shaft_across_and_keep_the_doors_within_them(self) -> None:
+        self.entry["flights_to_walls"] = True
+        self.entry["args"] = ["--scene-name", "x", "--target-riser", "0.1667", "--max-riser", "0.17", "--target-tread", "0.22", "--flight-gap", "0.7"]
+        # 6 m across less 2 x 0.01 clearance and the 0.7 m well: two flights of 2.64 m from the walls, wider than the 1.5 m doors
+        self.write((-52.15, 6, -50.65, 6), (-54.35, 6, -52.85, 6))
+        result = self.resolve()
+        values = self.pairs(result["args"])
+        self.assertEqual(values["--stair-width"], "2.64")
+        self.assertIn("--landing-posts", result["args"])
+        self.assertNotIn("--walled-sides", result["args"])  # the lower plan has no wall along the shaft
+        self.assertEqual(result["summary"]["stair_width_m"], 2.64)
+        # a door that crosses the well is not within its flight
+        self.write((-52.15, 6, -50.65, 6), (-53.0, 6, -51.5, 6))
+        with self.assertRaisesRegex(resolver.VerticalError, "flight of the stair spans"):
+            self.resolve()
+
+    def test_walled_sides_come_from_lower_plan_walls_along_the_shaft(self) -> None:
+        rect = (-55.5, 6.0, -49.5, 13.0)
+        path = self.root / "walls.svg"
+        path.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<line data-godot-type="wall" x1="-49.35" y1="5.0" x2="-49.35" y2="13.2"/>'  # east, 0.15 off the shaft edge
+            '<line data-godot-type="wall" x1="-55.5" y1="13.0" x2="-52.0" y2="13.0"/>'  # half of the south side
+            '</svg>', encoding="utf-8")
+        self.assertEqual(resolver.walled_sides(path, rect), ["east"])
+        # a neighbouring lower sector's wall counts when the definition names its sector
+        self.sectors["N"] = {"sector_id": "N", "source_svg": "walls.svg", "metric_settings": {"elevation_m": -6.0}, "shared_args": []}
+        self.entry["flights_to_walls"] = True
+        self.entry["wall_sectors"] = ["N"]
+        self.entry["args"] = ["--scene-name", "x", "--target-riser", "0.1667", "--max-riser", "0.17", "--target-tread", "0.22", "--flight-gap", "0.7"]
+        self.write((-52.15, 6, -50.65, 6), (-54.35, 6, -52.85, 6))
+        arguments = self.resolve()["args"]
+        index = arguments.index("--walled-sides")
+        self.assertEqual(arguments[index + 1], "west")  # world east in the generator frame
+
+    def test_flights_to_walls_need_a_landing_as_deep_as_the_flight_is_wide(self) -> None:
+        self.entry["flights_to_walls"] = True  # 0.25 m treads leave a 2.0 m landing for 2.64 m flights
+        self.write((-52.15, 6, -50.65, 6), (-54.35, 6, -52.85, 6))
+        with self.assertRaisesRegex(resolver.VerticalError, "too short"):
+            self.resolve()
+
     def test_east_and_west_swap_in_the_generator_frame_and_the_clearance_follows_the_passage(self) -> None:
         # the along-axis length is the shaft width (6 m): a smaller tread keeps the u-turn landing deep enough
         self.entry["args"] = ["--scene-name", "x", "--target-riser", "0.15", "--max-riser", "0.15", "--target-tread", "0.2", "--flight-gap", "0.7"]
