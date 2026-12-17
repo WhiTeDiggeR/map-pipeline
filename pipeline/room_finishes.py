@@ -19,6 +19,9 @@ the bare rebuild brickwork of the archive) takes that class on every surface, wh
 A stair of the sector (a vertical generator) takes a finish class from the registry's "stairs" map, keyed by its
 generator_id (caretaker #362): its steps and landings take the class's "stair" material, its railings the class's
 "railing" material and its shaft lining the class's wall material. A stair without a class keeps the package materials.
+The closures of its floor opening in the upper sector (vertical_closures.py: the lining of the slab edge, the guards and
+the threshold) take the same class too, the wall material and, for the threshold, the floor material (caretaker #362: the
+lining kept the package's plain light-blue wall colour, a bare edge in the archive ceiling below).
 
 Usage (re-apply to the live package of one sector, e.g. after changing room_finishes.json materials):
     python <pipeline>/room_finishes.py --manifest <project manifest> --sector U-SECURITY [--check]
@@ -38,6 +41,7 @@ SVG_SURFACE = {"floor": "floor", "ceiling": "ceiling", "wall": "wall", "wall-sid
 # wall-side-room: outline of a neighbouring sector's room in front of a wall this sector owns; it only names the class of
 # that side of the wall (caretaker #297)
 FINISH_ID_PREFIX = "finish_"
+CLOSURES = "Closures/Visual"
 
 
 class FinishError(ValueError):
@@ -168,18 +172,34 @@ def _sections(text: str) -> list[str]:
     return [part for part in parts if part]
 
 
-def apply(scene: Path, svg_path: Path, registry: dict[str, Any], write: bool = True) -> tuple[list[dict[str, Any]], bool]:
+def closure_classes(sector: dict[str, Any], registry: dict[str, Any]) -> dict[str, str]:
+    """vertical_id -> finish class of the stair through that opening, for the stairs of a sector that have one."""
+    stairs = registry.get("stairs", {})
+    return {config["vertical_id"]: stairs[config["generator_id"]] for config in sector.get("vertical_generators", [])
+            if config.get("vertical_id") and stairs.get(config.get("generator_id", ""))}
+
+
+def apply(scene: Path, svg_path: Path, registry: dict[str, Any], write: bool = True,
+          closures: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], bool]:
     """Point the floor, ceiling and wall meshes of a generated scene at their finish materials. Idempotent: a mesh without
-    a class gets the package material back. Returns the assignments (for the regeneration report) and whether the scene
-    changed; with write=False the scene file is left as is."""
+    a class gets the package material back. `closures` (closure_classes) gives the opening closures their stair's class.
+    Returns the assignments (for the regeneration report) and whether the scene changed; with write=False the scene file
+    is left as is."""
     text = scene.read_text(encoding="utf-8")
-    updated, assignments = render(text, scene.name, plan_finishes(svg_path, registry), registry)
+    updated, assignments = render(text, scene.name, plan_finishes(svg_path, registry), registry, closures)
     if write and updated != text:
         scene.write_text(updated, encoding="utf-8", newline="\n")
     return assignments, updated != text
 
 
-def render(text: str, name: str, plan: dict[str, tuple[str, str]], registry: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+def _closure_class(node: str, closures: dict[str, str]) -> str | None:
+    """Class of a closure mesh named after its opening (Lining_01_<vertical id>_N, Guard_..., Threshold_<vertical id>)."""
+    found = [vertical_id for vertical_id in closures if re.search(rf"_{re.escape(vertical_id)}(?:_|$)", node)]
+    return closures[max(found, key=len)] if found else None
+
+
+def render(text: str, name: str, plan: dict[str, tuple[str, str]], registry: dict[str, Any],
+           closures: dict[str, str] | None = None) -> tuple[str, list[dict[str, Any]]]:
     classes = registry.get("classes", {})
     sections = _sections(text)
     package: dict[str, str] = {}
@@ -193,6 +213,9 @@ def render(text: str, name: str, plan: dict[str, tuple[str, str]], registry: dic
     for block in sections:
         header = block.split("\n", 1)[0]
         node = re.match(r'\[node name="([^"]+)" type="MeshInstance3D" parent="([^"]+)"\]', header)
+        if node and node.group(2) == CLOSURES:
+            result.append(_render_closure(block, name, node.group(1), closures or {}, classes, package, used, assignments))
+            continue
         if not node or node.group(2) not in SURFACES:
             result.append(block)
             continue
@@ -266,6 +289,29 @@ def _render_wall_surfaces(block: str, name: str, node: str, source_id: str, keys
         own = f'\nmetadata/finish_class = "{ends}"' if ends else ""
         block = re.sub(r'(?m)^(metadata/wall_surfaces = .*)$', rf'\1{own}\nmetadata/finish_classes = PackedStringArray({listed})', block, count=1)
         assignments.append({"node": path, "source_id": source_id, "finish_class": ends or "-", "finish_classes": values})
+    return block
+
+
+def _render_closure(block: str, name: str, node: str, closures: dict[str, str], classes: dict[str, Any],
+                    package: dict[str, str], used: dict[str, str], assignments: list[dict[str, Any]]) -> str:
+    """Point a closure of a floor opening at its stair's class: the threshold at the floor material, the rest at the wall."""
+    kind = re.search(r'(?m)^metadata/closure_kind = "([^"]*)"', block)
+    surface = "floor" if kind and kind.group(1) == "threshold" else "wall"
+    finish_class = _closure_class(node, closures)
+    if finish_class:
+        material_id = f"{FINISH_ID_PREFIX}{finish_class}_{surface}"
+        used[material_id] = classes[finish_class]["materials"][surface]
+        assignments.append({"node": f"{CLOSURES}/{node}", "source_id": "", "finish_class": finish_class})
+    elif surface in package:
+        material_id = package[surface]
+    else:
+        raise FinishError(f"{name}: package {surface} material is missing")
+    block = re.sub(r'(?m)^metadata/finish_class = "[^"]*"\n', "", block)
+    block, count = re.subn(r'(?m)^material_override = ExtResource\("[^"]+"\)$', f'material_override = ExtResource("{material_id}")', block)
+    if count != 1:
+        raise FinishError(f"{name}: {node} has no single material_override")
+    if finish_class:
+        block = re.sub(r'(?m)^(metadata/closure_kind = "[^"]*")$', rf'\1\nmetadata/finish_class = "{finish_class}"', block, count=1)
     return block
 
 
@@ -361,11 +407,11 @@ def main(argv: list[str] | None = None) -> int:
     stale = []
     for sector_id in args.sector:
         scene, svg = _live_paths(sector_id, manifest_path, project_root)
-        assignments, changed = apply(scene, svg, registry, write=not args.check)
+        sector = _sector(sector_id, manifest_path)
+        assignments, changed = apply(scene, svg, registry, write=not args.check, closures=closure_classes(sector, registry))
         if args.check and changed:
             stale.append(sector_id)
         print(f"{sector_id:22} {json.dumps(describe(assignments), ensure_ascii=False)}")
-        sector = _sector(sector_id, manifest_path)
         package = project_root / sector["output_resource_dir"].removeprefix("res://")
         for generator_id, stair, resource_dir in stair_scenes(sector, package):
             assignment, stair_changed = apply_stair(stair, resource_dir, generator_id, registry, write=not args.check)
