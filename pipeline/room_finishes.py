@@ -15,6 +15,10 @@ the class with the smaller priority among its plan elements. The lining of a wal
 the registry's niche_material, the dark inside of a duct. A wall mesh without surfaces (an older package) has one material: a wall between rooms of different classes
 takes the class with the smaller priority.
 
+A stair of the sector (a vertical generator) takes a finish class from the registry's "stairs" map, keyed by its
+generator_id (caretaker #362): its steps and landings take the class's "stair" material, its railings the class's
+"railing" material and its shaft lining the class's wall material. A stair without a class keeps the package materials.
+
 Usage (re-apply to the live package of one sector, e.g. after changing room_finishes.json materials):
     python <pipeline>/room_finishes.py --manifest <project manifest> --sector U-SECURITY [--check]
 """
@@ -67,6 +71,17 @@ def validate_registry(registry: dict[str, Any], project_root: Path) -> list[str]
             errors.append("niche_material must be a res:// path outside gen/")
         elif not (project_root / str(niche).removeprefix("res://")).is_file():
             errors.append(f"niche_material is missing: {niche}")
+    for generator_id, value in registry.get("stairs", {}).items():
+        if value not in classes:
+            errors.append(f"stairs/{generator_id}: unknown finish class {value!r}")
+            continue
+        materials = classes[value].get("materials", {})
+        for slot in ("stair", "railing"):
+            path = str(materials.get(slot, ""))
+            if not path.startswith("res://") or path.startswith("res://gen/"):
+                errors.append(f"stairs/{generator_id}: class {value} needs a {slot} material (a res:// path outside gen/)")
+            elif not (project_root / path.removeprefix("res://")).is_file():
+                errors.append(f"stairs/{generator_id}: {value}.{slot} material is missing: {path}")
     for sector, entry in registry.get("sectors", {}).items():
         for room, value in [("default", entry.get("default", "")), *entry.get("rooms", {}).items()]:
             if value and value not in classes:
@@ -239,6 +254,40 @@ def _render_wall_surfaces(block: str, name: str, node: str, source_id: str, keys
     return block
 
 
+# ext_resource id of a generated stair scene -> (class material slot, package material file)
+STAIR_SLOTS = {"1_stairs": ("stair", "stair_material.tres"), "2_railings": ("railing", "railing_material.tres"),
+               "3_shaft": ("wall", "shaft_material.tres")}
+STAIR_RESOURCE = re.compile(r'(?m)^\[ext_resource type="Material" path="([^"]*)" id="(1_stairs|2_railings|3_shaft)"\]$')
+
+
+def render_stair(text: str, resource_dir: str, finish_class: str | None, registry: dict[str, Any]) -> str:
+    """Point the three materials of a generated stair scene at its class's materials (or back at the package's)."""
+    materials = registry.get("classes", {}).get(finish_class or "", {}).get("materials", {}) if finish_class else {}
+    base = resource_dir.rstrip("/")
+
+    def replace(match: re.Match[str]) -> str:
+        slot, package = STAIR_SLOTS[match.group(2)]
+        path = materials.get(slot) if finish_class else None
+        if finish_class and not path:
+            raise FinishError(f"finish class {finish_class} has no {slot} material")
+        return f'[ext_resource type="Material" path="{path or base + "/" + package}" id="{match.group(2)}"]'
+
+    updated, count = STAIR_RESOURCE.subn(replace, text)
+    if count != len(STAIR_SLOTS):
+        raise FinishError(f"stair scene under {resource_dir}: expected {len(STAIR_SLOTS)} material resources, found {count}")
+    return updated
+
+
+def apply_stair(scene: Path, resource_dir: str, generator_id: str, registry: dict[str, Any], write: bool = True) -> tuple[dict[str, Any], bool]:
+    """Apply the registry's class of one generated stair. Idempotent; returns the assignment and whether the scene changed."""
+    finish_class = registry.get("stairs", {}).get(generator_id)
+    text = scene.read_text(encoding="utf-8")
+    updated = render_stair(text, resource_dir, finish_class, registry)
+    if write and updated != text:
+        scene.write_text(updated, encoding="utf-8", newline="\n")
+    return {"generator_id": generator_id, "finish_class": finish_class or ""}, updated != text
+
+
 def describe(assignments: list[dict[str, Any]]) -> dict[str, Any]:
     by_class: dict[str, int] = {}
     two_sided = 0
@@ -250,12 +299,31 @@ def describe(assignments: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _live_paths(sector_id: str, manifest_path: Path, project_root: Path) -> tuple[Path, Path]:
+    sector = _sector(sector_id, manifest_path)
+    package = project_root / sector["output_resource_dir"].removeprefix("res://")
+    return package / "Generated" / "Architecture" / f"{sector['scene_name']}.tscn", project_root / sector["source_svg"]
+
+
+def _sector(sector_id: str, manifest_path: Path) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     sector = next((item for item in manifest["sectors"] if item["sector_id"] == sector_id), None)
     if sector is None:
         raise FinishError(f"unknown sector {sector_id}")
-    package = project_root / sector["output_resource_dir"].removeprefix("res://")
-    return package / "Generated" / "Architecture" / f"{sector['scene_name']}.tscn", project_root / sector["source_svg"]
+    return sector
+
+
+def stair_scenes(sector: dict[str, Any], package_root: Path) -> list[tuple[str, Path, str]]:
+    """(generator_id, stair scene, resource dir) of every vertical generator of a sector, under a package root."""
+    found = []
+    for config in sector.get("vertical_generators", []):
+        generator_id = config["generator_id"]
+        scene_name = generator_id
+        args = config.get("args", [])
+        if "--scene-name" in args and args.index("--scene-name") + 1 < len(args):
+            scene_name = args[args.index("--scene-name") + 1]
+        resource_dir = sector["output_resource_dir"].rstrip("/") + "/Generated/Stairs/" + generator_id
+        found.append((generator_id, package_root / "Generated" / "Stairs" / generator_id / f"{scene_name}.tscn", resource_dir))
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,6 +350,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.check and changed:
             stale.append(sector_id)
         print(f"{sector_id:22} {json.dumps(describe(assignments), ensure_ascii=False)}")
+        sector = _sector(sector_id, manifest_path)
+        package = project_root / sector["output_resource_dir"].removeprefix("res://")
+        for generator_id, stair, resource_dir in stair_scenes(sector, package):
+            assignment, stair_changed = apply_stair(stair, resource_dir, generator_id, registry, write=not args.check)
+            if args.check and stair_changed:
+                stale.append(f"{sector_id}/{generator_id}")
+            print(f"{'':22} stair {generator_id}: {assignment['finish_class'] or 'package materials'}")
     if stale:
         print("finishes are not applied: " + ", ".join(stale), file=sys.stderr)
         return 1

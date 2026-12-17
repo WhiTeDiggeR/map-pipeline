@@ -809,6 +809,8 @@ def execute(args: argparse.Namespace) -> int:
                 raise room_finishes.FinishError("; ".join(finish_errors))
             finishes, _changed = room_finishes.apply(
                 staging / "Generated" / "Architecture" / (sector["scene_name"] + ".tscn"), source, finish_registry)
+            for generator_id, stair, resource_dir in room_finishes.stair_scenes(sector, staging):
+                room_finishes.apply_stair(stair, resource_dir, generator_id, finish_registry)
     except (ValueError, OSError, ET_ParseError) as exc:
         raise RegenerationError(f"Room finishes failed: {exc}") from exc
     frames = parameterize_frames(svg_frames, sector, conversion_report.get("spatial_handoff", {}))
