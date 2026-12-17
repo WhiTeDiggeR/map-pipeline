@@ -166,3 +166,26 @@ class StripTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WallEndInNeighbourRoomTests(unittest.TestCase):
+    """caretaker #362: the end of an unclassed wall standing in a neighbour's classed room (chamber 1's wall seen end-on
+    in the west passage) takes that room's class on its ends alone; its sides keep the package material."""
+    SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 10 8">
+  <rect id="c--floor" data-godot-type="floor" data-space-id="C" x="0" y="0" width="4" height="4" />
+  <rect id="p--side" data-godot-type="wall-side-room" data-finish-class="domestic" x="4" y="-2" width="3" height="8" />
+  <line id="c--south" data-godot-type="wall" data-wall-rooms="C" x1="0" y1="4" x2="4" y2="4" />
+  <line id="c--north" data-godot-type="wall" data-wall-rooms="C" x1="0" y1="0" x2="3" y2="0" />
+</svg>
+"""
+
+    def test_end_in_neighbour_room_takes_its_class_on_the_ends_only(self) -> None:
+        plan = FINISHES.plan_finishes_from_text(self.SVG, REGISTRY)
+        values, own = FINISHES._surface_classes(["side:+:", "side:-:c--floor", "ends"], "c--south", plan, CLASSES)
+        self.assertEqual(values, ["", "", "domestic"])
+        self.assertEqual(own, "")
+
+    def test_wall_clear_of_the_neighbour_room_keeps_the_package(self) -> None:
+        plan = FINISHES.plan_finishes_from_text(self.SVG, REGISTRY)
+        values, _own = FINISHES._surface_classes(["side:+:", "side:-:c--floor", "ends"], "c--north", plan, CLASSES)
+        self.assertEqual(values, ["", "", ""])

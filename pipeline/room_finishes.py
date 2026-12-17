@@ -14,7 +14,9 @@ reveals, lintel undersides, wall tops) and a side in front of an unclassed room 
 the class with the smaller priority among its plan elements. The lining of a wall niche ("niche": reveals and back) takes
 the registry's niche_material, the dark inside of a duct. A wall mesh without surfaces (an older package) has one material: a wall between rooms of different classes
 takes the class with the smaller priority. A wall with its own class in the plan (data-wall-finish-class, caretaker #362:
-the bare rebuild brickwork of the archive) takes that class on every surface, whatever rooms it stands between.
+the bare rebuild brickwork of the archive) takes that class on every surface, whatever rooms it stands between. An unclassed
+wall whose end stands in a classed room of a neighbouring plan (a wall-side-room) takes that class on its ends alone (caretaker
+#362: the end of chamber 1's wall in the west passage).
 
 A stair of the sector (a vertical generator) takes a finish class from the registry's "stairs" map, keyed by its
 generator_id (caretaker #362): its steps and landings take the class's "stair" material, its railings the class's
@@ -101,6 +103,10 @@ def plan_finishes(svg_path: Path, registry: dict[str, Any]) -> dict[str, tuple[s
 
 # plan key prefix of a wall with its own finish class (data-wall-finish-class): every surface of its mesh takes that class
 OWN_WALL = "own-wall:"
+# plan key prefix of an unclassed wall whose end stands in a classed room of a neighbouring plan: its ends take that class
+END_ROOM = "end-room:"
+# a wall end on the outline of a neighbour's room counts as standing in it, m
+END_TOLERANCE = 0.01
 
 
 def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "plan") -> dict[str, tuple[str, str]]:
@@ -111,6 +117,8 @@ def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "pla
         if el.get("data-godot-type") == "floor" and el.get("data-space-id") and el.get("data-finish-class"):
             room_class[el.get("data-space-id", "")] = el.get("data-finish-class", "")
     plan: dict[str, tuple[str, str]] = {}
+    side_rooms = [(_rect(el), el.get("data-finish-class", "")) for el in elements
+                  if el.get("data-godot-type") == "wall-side-room" and el.get("data-finish-class") and _rect(el)]
     for el in elements:
         surface = SVG_SURFACE[el.get("data-godot-type", "")]
         if surface == "wall" and el.get("data-wall-finish-class"):
@@ -122,6 +130,15 @@ def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "pla
         elif surface == "wall":
             found = [room_class[space] for space in el.get("data-wall-rooms", "").split("|") if space in room_class]
             value = min(found, key=lambda name: classes.get(name, {}).get("priority", 1 << 30)) if found else ""
+            if not value:
+                # caretaker #362: the end of an unclassed wall (chamber 1) seen in a classed room of a neighbouring plan
+                # (the west passage) kept the package colour, a light strip the full wall height in the passage
+                inside = [room for rect, room in side_rooms if any(_in_rect(end, rect) for end in _ends(el))]
+                if inside:
+                    best = min(inside, key=lambda name: classes.get(name, {}).get("priority", 1 << 30))
+                    if best not in classes:
+                        raise FinishError(f"{name}: {el.get('id')}: unknown finish class {best!r}")
+                    plan[f"{END_ROOM}{el.get('id', '')}"] = ("end-room", best)
         else:
             value = el.get("data-finish-class", "")
         if not value:
@@ -130,6 +147,27 @@ def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "pla
             raise FinishError(f"{name}: {el.get('id')}: unknown finish class {value!r}")
         plan[el.get("id", "")] = (surface, value)
     return plan
+
+
+def _rect(el: ET.Element) -> tuple[float, float, float, float] | None:
+    """Bounds (x0, y0, x1, y1) of a wall-side-room rect; None for other outlines."""
+    try:
+        x, y = float(el.get("x", "")), float(el.get("y", ""))
+        return x, y, x + float(el.get("width", "")), y + float(el.get("height", ""))
+    except ValueError:
+        return None
+
+
+def _ends(el: ET.Element) -> list[tuple[float, float]]:
+    try:
+        return [(float(el.get("x1", "")), float(el.get("y1", ""))), (float(el.get("x2", "")), float(el.get("y2", "")))]
+    except ValueError:
+        return []
+
+
+def _in_rect(point: tuple[float, float], rect: tuple[float, float, float, float]) -> bool:
+    return (rect[0] - END_TOLERANCE <= point[0] <= rect[2] + END_TOLERANCE
+            and rect[1] - END_TOLERANCE <= point[1] <= rect[3] + END_TOLERANCE)
 
 
 def _target(source_id: str, plan: dict[str, tuple[str, str]], classes: dict[str, Any]) -> tuple[str, str] | None:
@@ -163,6 +201,11 @@ def _surface_classes(keys: list[str], source_id: str, plan: dict[str, tuple[str,
     if target and target[0] != "wall":
         raise FinishError(f"{source_id}: wall mesh but its source is a {target[0]}")
     ends = target[1] if target else ""
+    end_room = [plan[f"{END_ROOM}{part}"][1] for part in source_id.split("|") if f"{END_ROOM}{part}" in plan]
+    if not ends and end_room:
+        # only the ends of an unclassed wall standing in a neighbour's classed room; its sides keep the package material
+        cap = min(end_room, key=lambda name: classes.get(name, {}).get("priority", 1 << 30))
+        return ["niche" if key == "niche" else room(key) or (cap if key == "ends" else "") for key in keys], ""
     return ["niche" if key == "niche" else room(key) or ends for key in keys], ends
 
 
