@@ -36,7 +36,7 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 10 8">
   <line id="b--south" data-godot-type="wall" data-wall-rooms="B" x1="4" y1="4" x2="8" y2="4" />
   <line id="a--west" data-godot-type="wall" data-wall-rooms="A" x1="0" y1="0" x2="0" y2="4" />
   <line id="a--east" data-godot-type="wall" data-wall-rooms="A|B" x1="4" y1="0" x2="4" y2="4" />
-  <line id="b--east" data-godot-type="wall" data-wall-rooms="B" x1="8" y1="0" x2="8" y2="4" />
+  <line id="b--east" data-godot-type="wall" data-wall-rooms="B" data-wall-finish-class="domestic" x1="8" y1="0" x2="8" y2="4" />
   <line id="a--niche" data-godot-type="niche" data-niche-room="a--floor" data-niche-depth="0.2" data-opening-bottom="0.5" data-opening-height="0.6" x1="1.7" y1="0" x2="2.3" y2="0" />
 </svg>
 """
@@ -103,6 +103,14 @@ class WallSideTests(unittest.TestCase):
         by_key = dict(zip(wall["keys"], wall["classes"]))
         sides = {key.split(":", 2)[2]: value for key, value in by_key.items() if key.startswith("side:")}
         self.assertEqual(sides, {"b--floor": "medical", "n--side": "domestic"})
+
+    def test_wall_of_its_own_class_takes_it_on_every_surface(self) -> None:
+        # caretaker #362: the bare rebuild brickwork stays brick on the side of B, a medical room, and on its ends
+        wall = self.wall("b--east")
+        self.assertTrue(wall["classes"])
+        self.assertEqual(set(wall["classes"]), {"domestic"})
+        with self.assertRaises(FINISHES.FinishError):
+            FINISHES.plan_finishes_from_text(SVG.replace('data-wall-finish-class="domestic"', 'data-wall-finish-class="brick"'), REGISTRY)
 
     def test_side_without_a_room_keeps_the_wall_class(self) -> None:
         wall = self.wall("a--west")

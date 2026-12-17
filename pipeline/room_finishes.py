@@ -13,7 +13,8 @@ the class of the room in front of it, so a wall between two rooms is finished as
 reveals, lintel undersides, wall tops) and a side in front of an unclassed room or of no room keep the wall's own class:
 the class with the smaller priority among its plan elements. The lining of a wall niche ("niche": reveals and back) takes
 the registry's niche_material, the dark inside of a duct. A wall mesh without surfaces (an older package) has one material: a wall between rooms of different classes
-takes the class with the smaller priority.
+takes the class with the smaller priority. A wall with its own class in the plan (data-wall-finish-class, caretaker #362:
+the bare rebuild brickwork of the archive) takes that class on every surface, whatever rooms it stands between.
 
 A stair of the sector (a vertical generator) takes a finish class from the registry's "stairs" map, keyed by its
 generator_id (caretaker #362): its steps and landings take the class's "stair" material, its railings the class's
@@ -83,7 +84,7 @@ def validate_registry(registry: dict[str, Any], project_root: Path) -> list[str]
             elif not (project_root / path.removeprefix("res://")).is_file():
                 errors.append(f"stairs/{generator_id}: {value}.{slot} material is missing: {path}")
     for sector, entry in registry.get("sectors", {}).items():
-        for room, value in [("default", entry.get("default", "")), *entry.get("rooms", {}).items()]:
+        for room, value in [("default", entry.get("default", "")), *entry.get("rooms", {}).items(), *entry.get("walls", {}).items()]:
             if value and value not in classes:
                 errors.append(f"{sector}/{room}: unknown finish class {value!r}")
     return errors
@@ -92,6 +93,10 @@ def validate_registry(registry: dict[str, Any], project_root: Path) -> list[str]
 def plan_finishes(svg_path: Path, registry: dict[str, Any]) -> dict[str, tuple[str, str]]:
     """Element id -> (surface, finish class) for every floor, ceiling and wall of a canonical SVG whose room has a class."""
     return plan_finishes_from_text(svg_path.read_text(encoding="utf-8"), registry, svg_path.name)
+
+
+# plan key prefix of a wall with its own finish class (data-wall-finish-class): every surface of its mesh takes that class
+OWN_WALL = "own-wall:"
 
 
 def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "plan") -> dict[str, tuple[str, str]]:
@@ -104,7 +109,13 @@ def plan_finishes_from_text(svg: str, registry: dict[str, Any], name: str = "pla
     plan: dict[str, tuple[str, str]] = {}
     for el in elements:
         surface = SVG_SURFACE[el.get("data-godot-type", "")]
-        if surface == "wall":
+        if surface == "wall" and el.get("data-wall-finish-class"):
+            # a wall of its own class (caretaker #362: the rebuild brickwork of the archive) on both sides and the ends
+            value = el.get("data-wall-finish-class", "")
+            if value not in classes:
+                raise FinishError(f"{name}: {el.get('id')}: unknown finish class {value!r}")
+            plan[f"{OWN_WALL}{el.get('id', '')}"] = ("own-wall", value)
+        elif surface == "wall":
             found = [room_class[space] for space in el.get("data-wall-rooms", "").split("|") if space in room_class]
             value = min(found, key=lambda name: classes.get(name, {}).get("priority", 1 << 30)) if found else ""
         else:
@@ -140,6 +151,10 @@ def _surface_classes(keys: list[str], source_id: str, plan: dict[str, tuple[str,
         entry = plan.get(key.split(":", 2)[2]) if key.startswith("side:") else None
         return entry[1] if entry and entry[0] in {"floor", "room"} else ""
 
+    own = [plan[f"{OWN_WALL}{part}"][1] for part in source_id.split("|") if f"{OWN_WALL}{part}" in plan]
+    if own:
+        value = min(own, key=lambda name: classes.get(name, {}).get("priority", 1 << 30))
+        return ["niche" if key == "niche" else value for key in keys], value
     target = _target(source_id, plan, classes)
     if target and target[0] != "wall":
         raise FinishError(f"{source_id}: wall mesh but its source is a {target[0]}")
